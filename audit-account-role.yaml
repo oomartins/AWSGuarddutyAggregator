@@ -1,0 +1,75 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  GuardDuty Aggregator - Cross-Account Read Role
+  ------------------------------------------------
+  Deploy this template in the AUDIT ACCOUNT only.
+  (The audit account is the GuardDuty delegated admin for all member accounts.)
+
+  This role allows the security account Lambda to assume into the audit account
+  and read GuardDuty findings for ALL member accounts — no other accounts need
+  any changes.
+
+Parameters:
+  SecurityAccountId:
+    Type: String
+    Description: >
+      AWS Account ID of the security/tooling account where the Lambda runs.
+      The Lambda's IAM role in that account will be allowed to assume this role.
+    AllowedPattern: "^[0-9]{12}$"
+    ConstraintDescription: Must be a 12-digit AWS account ID
+
+Resources:
+
+  GuardDutyAggregatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: GuardDutyAggregatorRole
+      Description: >
+        Allows the security account Lambda to read GuardDuty findings
+        from this audit/delegated-admin account across all regions.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              # Only the Lambda execution role in the security account can assume this
+              AWS: !Sub "arn:aws:iam::${SecurityAccountId}:role/GuardDutyAggregatorLambdaRole"
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                # ExternalId prevents confused-deputy attacks
+                sts:ExternalId: "guardduty-aggregator"
+      Policies:
+        - PolicyName: GuardDutyDelegatedAdminReadOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+
+              - Sid: ListDetectors
+                Effect: Allow
+                Action:
+                  - guardduty:ListDetectors
+                Resource: "*"
+
+              - Sid: ReadFindings
+                # GetFindings + ListFindings from the delegated admin account
+                # returns findings from ALL member accounts automatically
+                Effect: Allow
+                Action:
+                  - guardduty:ListFindings
+                  - guardduty:GetFindings
+                Resource: !Sub "arn:aws:guardduty:*:${AWS::AccountId}:detector/*"
+
+              - Sid: DescribeRegions
+                # Needed to discover which regions have GuardDuty enabled
+                Effect: Allow
+                Action:
+                  - ec2:DescribeRegions
+                Resource: "*"
+
+Outputs:
+  RoleArn:
+    Description: >
+      ARN of the GuardDutyAggregatorRole — send this to the security account
+      admin to confirm the role name matches what Lambda expects.
+    Value: !GetAtt GuardDutyAggregatorRole.Arn

@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GuardDuty — Aggregated Findings</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg:       #0d1117;
+  --surface:  #161b22;
+  --surface2: #1c2128;
+  --surface3: #21262d;
+  --border:   #30363d;
+  --text:     #e6edf3;
+  --muted:    #7d8590;
+  --accent:   #2f81f7;
+  --crit-bg: #3d0f0f; --crit-fg: #ff7b72;
+  --high-bg: #2d1f0a; --high-fg: #ffa657;
+  --med-bg:  #0d2743; --med-fg:  #79c0ff;
+  --low-bg:  #0d2918; --low-fg:  #56d364;
+  --ai-bg:   #1a1f2e; --ai-border: #3d4a6b; --ai-fg: #a5b4fc;
+  --sans: 'IBM Plex Sans', sans-serif;
+  --mono: 'IBM Plex Mono', monospace;
+}
+body { font-family: var(--sans); background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.5; min-height: 100vh; }
+
+/* ── layout ── */
+.app { display: flex; height: 100vh; overflow: hidden; }
+.main { flex: 1; overflow-y: auto; padding: 20px 24px; min-width: 0; }
+.detail-panel {
+  width: 0; min-width: 0; overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  transition: width 0.25s ease, min-width 0.25s ease;
+  display: flex; flex-direction: column;
+}
+.detail-panel.open { width: 520px; min-width: 520px; }
+
+/* ── header ── */
+.header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.header-left { display: flex; align-items: center; gap: 10px; }
+.logo { width: 30px; height: 30px; border-radius: 7px; background: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; }
+h1 { font-size: 14px; font-weight: 600; }
+.subtitle { font-size: 11px; color: var(--muted); }
+.header-right { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+
+/* ── buttons ── */
+.btn { background: var(--accent); border: none; border-radius: 6px; color: #fff; font-family: var(--sans); font-size: 12px; font-weight: 500; padding: 6px 14px; cursor: pointer; transition: opacity 0.15s; white-space: nowrap; }
+.btn:hover { opacity: 0.85; }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn-ghost { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+.btn-ghost:hover { color: var(--text); border-color: var(--muted); opacity: 1; }
+.btn-ai { background: #312d7a; border: 1px solid #4f46e5; color: #a5b4fc; font-family: var(--sans); font-size: 12px; font-weight: 500; padding: 6px 14px; border-radius: 6px; cursor: pointer; transition: all 0.15s; }
+.btn-ai:hover { background: #3d3899; }
+.btn-ai:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-sm { padding: 4px 10px; font-size: 11px; }
+
+/* ── metrics ── */
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+.metric { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+.metric-label { font-size: 10px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.08em; }
+.metric-val { font-size: 26px; font-weight: 600; font-family: var(--mono); }
+.metric-val.c { color: var(--crit-fg); }
+.metric-val.h { color: var(--high-fg); }
+.metric-val.m { color: var(--med-fg); }
+.metric-val.t { color: var(--text); }
+
+/* ── filters ── */
+.filters { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; align-items: center; }
+.filters label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.filters select, .filters input { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: var(--sans); font-size: 12px; padding: 5px 9px; outline: none; }
+.filters select:focus, .filters input:focus { border-color: var(--accent); }
+.filters input { width: 180px; }
+
+/* ── table ── */
+.table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+table { width: 100%; border-collapse: collapse; }
+thead { background: var(--surface2); }
+th { text-align: left; padding: 9px 12px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.09em; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--surface2); }
+tr.selected td { background: var(--surface3) !important; }
+tr.selected td:first-child { border-left: 2px solid var(--accent); padding-left: 10px; }
+
+/* ── severity pills ── */
+.sev { display: inline-block; font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; font-family: var(--mono); }
+.sev-crit { background: var(--crit-bg); color: var(--crit-fg); }
+.sev-high { background: var(--high-bg); color: var(--high-fg); }
+.sev-med  { background: var(--med-bg);  color: var(--med-fg); }
+.sev-low  { background: var(--low-bg);  color: var(--low-fg); }
+
+/* ── misc ── */
+.mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.type-cell { max-width: 260px; word-break: break-word; font-size: 12px; font-family: var(--mono); }
+.title-cell { max-width: 300px; word-break: break-word; font-size: 12px; color: var(--muted); }
+.empty { text-align: center; padding: 48px; color: var(--muted); }
+.spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.error-bar { background: var(--crit-bg); border: 1px solid var(--crit-fg); color: var(--crit-fg); border-radius: 6px; padding: 9px 12px; margin-bottom: 14px; font-size: 12px; display: none; }
+.badge { display: inline-block; background: var(--surface3); border: 1px solid var(--border); border-radius: 8px; font-size: 10px; padding: 1px 6px; color: var(--muted); font-family: var(--mono); }
+
+/* ── detail panel ── */
+.dp-header { padding: 16px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-shrink: 0; }
+.dp-title { font-size: 13px; font-weight: 600; word-break: break-word; margin-bottom: 4px; }
+.dp-type { font-size: 11px; color: var(--muted); font-family: var(--mono); word-break: break-all; }
+.dp-close { background: none; border: none; color: var(--muted); font-size: 18px; cursor: pointer; padding: 0 4px; flex-shrink: 0; line-height: 1; }
+.dp-close:hover { color: var(--text); }
+.dp-actions { padding: 12px 18px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
+.dp-body { flex: 1; overflow-y: auto; padding: 16px 18px; }
+.dp-section { margin-bottom: 20px; }
+.dp-section-title { font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
+.dp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.dp-field { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+.dp-field-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 3px; }
+.dp-field-val { font-size: 12px; color: var(--text); font-family: var(--mono); word-break: break-all; }
+.dp-field.full { grid-column: 1 / -1; }
+
+/* ── AI box ── */
+.ai-box { background: var(--ai-bg); border: 1px solid var(--ai-border); border-radius: 8px; padding: 14px; margin-bottom: 18px; }
+.ai-box-header { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 11px; font-weight: 600; color: var(--ai-fg); text-transform: uppercase; letter-spacing: 0.08em; }
+.ai-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ai-fg); animation: pulse 1.5s ease-in-out infinite; flex-shrink: 0; }
+.ai-dot.done { animation: none; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+.ai-content { font-size: 12px; color: var(--text); line-height: 1.8; }
+.ai-content strong { color: var(--ai-fg); font-weight: 600; }
+.ai-content p { margin-bottom: 10px; }
+.ai-content p:last-child { margin-bottom: 0; }
+
+/* ── raw JSON ── */
+.json-wrap { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px; max-height: 320px; overflow-y: auto; }
+.json-wrap pre { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: pre-wrap; word-break: break-all; line-height: 1.6; }
+.json-key  { color: #79c0ff; }
+.json-str  { color: #a5d6ff; }
+.json-num  { color: #ffa657; }
+.json-bool { color: #ff7b72; }
+
+/* ── modal ── */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 200; }
+.modal-backdrop.open { display: flex; }
+.modal { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; width: 520px; max-width: 95vw; }
+.modal h2 { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.modal-note { font-size: 11px; color: var(--muted); margin-bottom: 16px; line-height: 1.6; }
+.modal label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.06em; margin-top: 14px; }
+.modal input { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: var(--mono); font-size: 12px; padding: 8px 10px; outline: none; }
+.modal input:focus { border-color: var(--accent); }
+.modal-hint { font-size: 10px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+.modal-divider { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+
+/* ── id jump ── */
+.id-search-wrap { display: flex; gap: 6px; margin-bottom: 14px; }
+.id-search-wrap input { flex: 1; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: var(--mono); font-size: 12px; padding: 6px 10px; outline: none; }
+.id-search-wrap input:focus { border-color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ══════════════ MAIN PANEL ══════════════ -->
+  <div class="main">
+
+    <div class="header">
+      <div class="header-left">
+        <div class="logo">🛡</div>
+        <div>
+          <h1>GuardDuty — Aggregated Findings</h1>
+          <div class="subtitle" id="accounts-label">Loading…</div>
+        </div>
+      </div>
+      <div class="header-right">
+        <span style="font-size:11px;color:var(--muted)" id="last-refreshed"></span>
+        <button class="btn btn-ghost btn-sm" onclick="openConfig()">⚙ Configure</button>
+        <button class="btn btn-sm" id="refresh-btn" onclick="loadFindings()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="error-bar" id="error-bar"></div>
+
+    <div class="metrics">
+      <div class="metric"><div class="metric-label">Total findings</div><div class="metric-val t" id="m-total">—</div></div>
+      <div class="metric"><div class="metric-label">Critical (9–10)</div><div class="metric-val c" id="m-crit">—</div></div>
+      <div class="metric"><div class="metric-label">High (7–8.9)</div><div class="metric-val h" id="m-high">—</div></div>
+      <div class="metric"><div class="metric-label">Medium (4–6.9)</div><div class="metric-val m" id="m-med">—</div></div>
+    </div>
+
+    <div class="id-search-wrap">
+      <input type="text" id="id-search" placeholder="Jump to finding by ID…" onkeydown="if(event.key==='Enter')jumpToId()">
+      <button class="btn btn-ghost btn-sm" onclick="jumpToId()">Go</button>
+    </div>
+
+    <div class="filters">
+      <label>Account</label>
+      <select id="f-account" onchange="loadFindings()"><option value="">All accounts</option></select>
+      <label>Region</label>
+      <select id="f-region" onchange="loadFindings()"><option value="">All regions</option></select>
+      <label>Min severity</label>
+      <select id="f-severity" onchange="loadFindings()">
+        <option value="0">All</option>
+        <option value="4">Medium+</option>
+        <option value="7">High+</option>
+        <option value="9">Critical only</option>
+      </select>
+      <label>Search</label>
+      <input type="text" id="f-search" placeholder="Type, title, resource, ID…" oninput="filterTable()">
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Severity</th>
+            <th>Finding type</th>
+            <th>Title</th>
+            <th>Account</th>
+            <th>Region</th>
+            <th>Resource</th>
+            <th>×</th>
+            <th>Last seen</th>
+          </tr>
+        </thead>
+        <tbody id="findings-body">
+          <tr><td colspan="8" class="empty"><span class="spinner"></span>Loading findings…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+  </div>
+
+  <!-- ══════════════ DETAIL PANEL ══════════════ -->
+  <div class="detail-panel" id="detail-panel">
+
+    <div class="dp-header">
+      <div>
+        <div class="dp-title" id="dp-title">—</div>
+        <div class="dp-type"  id="dp-type">—</div>
+      </div>
+      <button class="dp-close" onclick="closeDetail()">✕</button>
+    </div>
+
+    <div class="dp-actions">
+      <button class="btn-ai" id="ai-btn" onclick="runAiAnalysis()">✦ Analyse with AI</button>
+      <button class="btn btn-ghost btn-sm" onclick="copyFindingId()">Copy ID</button>
+      <button class="btn btn-ghost btn-sm" onclick="openInConsole()">AWS Console ↗</button>
+    </div>
+
+    <div class="dp-body">
+
+      <!-- AI output -->
+      <div id="ai-section" style="display:none">
+        <div class="ai-box">
+          <div class="ai-box-header">
+            <span class="ai-dot" id="ai-dot"></span>
+            <span id="ai-status">Analysing…</span>
+          </div>
+          <div class="ai-content" id="ai-content"></div>
+        </div>
+      </div>
+
+      <!-- Overview -->
+      <div class="dp-section">
+        <div class="dp-section-title">Overview</div>
+        <div class="dp-grid" id="dp-overview"></div>
+      </div>
+
+      <!-- Actor -->
+      <div class="dp-section" id="dp-actor-section">
+        <div class="dp-section-title">Actor / source</div>
+        <div class="dp-grid" id="dp-actor"></div>
+      </div>
+
+      <!-- Resource -->
+      <div class="dp-section">
+        <div class="dp-section-title">Affected resource</div>
+        <div class="dp-grid" id="dp-resource"></div>
+      </div>
+
+      <!-- Action details -->
+      <div class="dp-section" id="dp-action-section">
+        <div class="dp-section-title">Action details</div>
+        <div class="dp-grid" id="dp-action"></div>
+      </div>
+
+      <!-- Raw JSON -->
+      <div class="dp-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+          <div class="dp-section-title" style="margin-bottom:0">Raw JSON</div>
+          <button class="btn btn-ghost btn-sm" onclick="copyRawJson()">Copy JSON</button>
+        </div>
+        <div class="json-wrap"><pre id="dp-raw"></pre></div>
+      </div>
+
+    </div>
+  </div>
+
+</div>
+
+<!-- ══════════════ CONFIG MODAL ══════════════ -->
+<div class="modal-backdrop" id="config-modal">
+  <div class="modal">
+    <h2>⚙ Configure</h2>
+    <p class="modal-note">
+      Both URLs come from the CloudFormation stack outputs in your security account.
+      They are saved in your browser's local storage.
+    </p>
+
+    <label>Findings API URL <span style="color:var(--muted)">(FindingsApiEndpoint output)</span></label>
+    <input type="text" id="config-findings-url" placeholder="https://<API_GATEWAY_ID>.execute-api.<REGION>.amazonaws.com/prod/findings">
+
+    <hr class="modal-divider">
+
+    <label>Analyse API URL <span style="color:var(--ai-fg)">(AnalyseApiEndpoint output)</span></label>
+    <input type="text" id="config-analyse-url" placeholder="https://<API_GATEWAY_ID>.execute-api.<REGION>.amazonaws.com/prod/findings">
+    <p class="modal-hint">
+      The AI analysis button calls this endpoint. Your Anthropic API key lives in AWS Secrets Manager
+      in your security account — it never passes through this browser.
+    </p>
+
+    <hr class="modal-divider">
+
+    <label>API Gateway key <span style="color:var(--muted)">(DashboardApiKeyId output → retrieve value with AWS CLI)</span></label>
+    <input type="password" id="config-api-key" placeholder="Paste API key value here">
+    <p class="modal-hint">
+      Sent as <code>x-api-key</code> header on every API call. Retrieve with:<br>
+      <code>aws apigateway get-api-key --api-key &lt;DashboardApiKeyId&gt; --include-value --query 'value' --output text</code>
+    </p>
+
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeConfig()">Cancel</button>
+      <button class="btn" onclick="saveConfig()">Save &amp; refresh</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── config keys ────────────────────────────────────────────────────────────
+const K_FINDINGS = 'gd_findings_url';
+const K_ANALYSE  = 'gd_analyse_url';
+const K_APIKEY   = 'gd_api_key';
+
+const getFindingsUrl = () => localStorage.getItem(K_FINDINGS) || '';
+const getAnalyseUrl  = () => localStorage.getItem(K_ANALYSE)  || '';
+const getApiKey      = () => localStorage.getItem(K_APIKEY)   || '';
+
+function openConfig() {
+  document.getElementById('config-findings-url').value = getFindingsUrl();
+  document.getElementById('config-analyse-url').value  = getAnalyseUrl();
+  document.getElementById('config-api-key').value      = getApiKey();
+  document.getElementById('config-modal').classList.add('open');
+}
+function closeConfig() { document.getElementById('config-modal').classList.remove('open'); }
+function saveConfig() {
+  const f = document.getElementById('config-findings-url').value.trim();
+  const a = document.getElementById('config-analyse-url').value.trim();
+  const k = document.getElementById('config-api-key').value.trim();
+  if (f) localStorage.setItem(K_FINDINGS, f);
+  if (a) localStorage.setItem(K_ANALYSE, a);
+  if (k) localStorage.setItem(K_APIKEY, k);
+  closeConfig();
+  loadFindings();
+}
+
+// ── state ──────────────────────────────────────────────────────────────────
+let allFindings  = [];
+let selectedFull = null;
+let accounts = new Set();
+let regions  = new Set();
+
+// ── helpers ────────────────────────────────────────────────────────────────
+const sevClass = s => s >= 9 ? 'crit' : s >= 7 ? 'high' : s >= 4 ? 'med' : 'low';
+const sevLabel = s => s >= 9 ? 'Critical' : s >= 7 ? 'High' : s >= 4 ? 'Medium' : 'Low';
+const fmtDate  = iso => iso ? new Date(iso).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
+const esc      = s => String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+function showError(msg) {
+  const el = document.getElementById('error-bar');
+  el.textContent = '⚠ ' + msg; el.style.display = 'block';
+}
+function clearError() { document.getElementById('error-bar').style.display = 'none'; }
+
+// ── load findings ──────────────────────────────────────────────────────────
+async function loadFindings() {
+  const apiUrl = getFindingsUrl();
+  if (!apiUrl) { openConfig(); return; }
+
+  clearError();
+  const btn = document.getElementById('refresh-btn');
+  btn.disabled = true; btn.textContent = '↻ Loading…';
+  document.getElementById('findings-body').innerHTML =
+    `<tr><td colspan="8" class="empty"><span class="spinner"></span>Fetching findings…</td></tr>`;
+
+  const account  = document.getElementById('f-account').value;
+  const region   = document.getElementById('f-region').value;
+  const severity = document.getElementById('f-severity').value;
+  const params   = new URLSearchParams({ limit: 100 });
+  if (account)  params.set('account', account);
+  if (region)   params.set('region', region);
+  params.set('severity', severity || '7');
+
+  try {
+    const resp = await fetch(`${apiUrl}?${params}`, { headers: { 'x-api-key': getApiKey() } });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
+    const data = await resp.json();
+
+    allFindings = data.findings || [];
+    const s = data.summary || {};
+    document.getElementById('m-total').textContent = s.total ?? allFindings.length;
+    document.getElementById('m-crit').textContent  = s.critical ?? 0;
+    document.getElementById('m-high').textContent  = s.high ?? 0;
+    document.getElementById('m-med').textContent   = s.medium ?? 0;
+
+    allFindings.forEach(f => { accounts.add(f.account); regions.add(f.region); });
+
+    // Populate dropdowns from API summary (all accounts/regions with any findings)
+    const allAccounts = s.accounts || [...accounts].sort();
+    const allRegions  = s.regions  || [...regions].sort();
+    populateSelect('f-account', allAccounts, account);
+    populateSelect('f-region',  allRegions,  region);
+
+    // Show true totals from API, not just what is loaded in the table
+    const totalAcc = s.total_accounts || accounts.size;
+    const totalReg = s.total_regions  || regions.size;
+    document.getElementById('accounts-label').textContent =
+      `${totalAcc} account${totalAcc!==1?'s':''} · ${totalReg} region${totalReg!==1?'s':''} · showing top ${allFindings.length} by severity`;
+    document.getElementById('last-refreshed').textContent =
+      'Refreshed ' + new Date().toLocaleTimeString();
+    filterTable();
+  } catch(e) {
+    showError(e.message + ' — check Findings API URL in ⚙ Configure');
+    document.getElementById('findings-body').innerHTML =
+      `<tr><td colspan="8" class="empty">Failed to load findings.</td></tr>`;
+  } finally {
+    btn.disabled = false; btn.textContent = '↻ Refresh';
+  }
+}
+
+function populateSelect(id, values, current) {
+  const sel = document.getElementById(id);
+  const existing = new Set([...sel.options].map(o => o.value));
+  values.forEach(v => {
+    if (!existing.has(v)) {
+      const opt = document.createElement('option');
+      opt.value = v; opt.textContent = v; sel.appendChild(opt);
+    }
+  });
+  if (current) sel.value = current;
+}
+
+function filterTable() {
+  const q = document.getElementById('f-search').value.toLowerCase();
+  const filtered = q
+    ? allFindings.filter(f =>
+        (f.type||'').toLowerCase().includes(q) ||
+        (f.title||'').toLowerCase().includes(q) ||
+        (f.resource||'').toLowerCase().includes(q) ||
+        (f.id||'').toLowerCase().includes(q)
+      )
+    : allFindings;
+  renderTable(filtered);
+}
+
+function renderTable(findings) {
+  const tbody = document.getElementById('findings-body');
+  if (!findings.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty">No findings match the current filters.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = findings.map(f => {
+    const sc  = sevClass(f.severity);
+    const sel = selectedFull?.Id === f.id ? ' selected' : '';
+    return `<tr class="clickable${sel}" onclick="openDetail('${esc(f.id)}')">
+      <td><span class="sev sev-${sc}">${sevLabel(f.severity)} ${f.severity.toFixed(1)}</span></td>
+      <td class="type-cell">${esc(f.type)}</td>
+      <td class="title-cell">${esc(f.title)}</td>
+      <td><span class="mono">${esc(f.account)}</span></td>
+      <td><span class="mono">${esc(f.region)}</span></td>
+      <td><span class="mono">${esc(f.resource)}</span></td>
+      <td style="text-align:center"><span class="badge">${f.count}</span></td>
+      <td><span class="mono">${fmtDate(f.updatedAt)}</span></td>
+    </tr>`;
+  }).join('');
+}
+
+// ── jump to ID ─────────────────────────────────────────────────────────────
+async function jumpToId() {
+  const id = document.getElementById('id-search').value.trim();
+  if (!id) return;
+  const found = allFindings.find(f => f.id === id);
+  if (found) { openDetail(id); document.getElementById('id-search').value = ''; return; }
+  const apiUrl = getFindingsUrl();
+  if (!apiUrl) { openConfig(); return; }
+  try {
+    const resp = await fetch(`${apiUrl}?id=${encodeURIComponent(id)}&limit=1`, { headers: { 'x-api-key': getApiKey() } });
+    const data = await resp.json();
+    if (data.findings?.length) { allFindings.push(data.findings[0]); openDetail(id); }
+    else showError(`Finding ID not found: ${id}`);
+  } catch(e) { showError('Fetch failed: ' + e.message); }
+  document.getElementById('id-search').value = '';
+}
+
+// ── detail panel ───────────────────────────────────────────────────────────
+async function openDetail(findingId) {
+  const summary = allFindings.find(f => f.id === findingId);
+  if (!summary) return;
+
+  // Try to fetch full raw finding
+  const apiUrl = getFindingsUrl();
+  let full = null;
+  try {
+    const resp = await fetch(`${apiUrl}?id=${encodeURIComponent(findingId)}&full=1`, { headers: { 'x-api-key': getApiKey() } });
+    const data = await resp.json();
+    full = data.findings?.[0]?.raw ?? null;
+  } catch(e) {}
+
+  selectedFull = full || {
+    Id: summary.id, Type: summary.type, Title: summary.title,
+    Severity: summary.severity, AccountId: summary.account, Region: summary.region
+  };
+
+  // Highlight row
+  document.querySelectorAll('tr.selected').forEach(r => r.classList.remove('selected'));
+  document.querySelectorAll('tr.clickable').forEach(r => {
+    if (r.getAttribute('onclick')?.includes(findingId.replace(/'/g,"\\'").slice(0,20))) {
+      r.classList.add('selected');
+    }
+  });
+
+  renderDetailPanel(selectedFull, summary);
+  document.getElementById('detail-panel').classList.add('open');
+  document.getElementById('ai-section').style.display = 'none';
+}
+
+function closeDetail() {
+  document.getElementById('detail-panel').classList.remove('open');
+  document.querySelectorAll('tr.selected').forEach(r => r.classList.remove('selected'));
+  selectedFull = null;
+}
+
+const field = (label, value, full) =>
+  `<div class="dp-field${full?' full':''}">
+    <div class="dp-field-label">${label}</div>
+    <div class="dp-field-val">${esc(String(value??'—'))}</div>
+  </div>`;
+
+function renderDetailPanel(f, summary) {
+  document.getElementById('dp-title').textContent = f.Title || summary?.title || '—';
+  document.getElementById('dp-type').textContent  = f.Type  || summary?.type  || '—';
+
+  // Overview
+  document.getElementById('dp-overview').innerHTML = [
+    field('Finding ID',   f.Id || summary?.id, true),
+    field('Severity',     `${sevLabel(f.Severity??0)} (${(f.Severity??0).toFixed(1)})`),
+    field('Account',      f.AccountId || summary?.account),
+    field('Region',       f.Region    || summary?.region),
+    field('First seen',   fmtDate(f.CreatedAt)),
+    field('Last seen',    fmtDate(f.UpdatedAt)),
+    field('Event count',  f.Service?.Count ?? summary?.count ?? '—'),
+    field('Detector ID',  f.DetectorId || '—'),
+  ].join('');
+
+  // Actor
+  const action = f.Service?.Action || {};
+  const atype  = action.ActionType || '';
+  let actorHtml = '';
+  if (action.AwsApiCallAction) {
+    const a = action.AwsApiCallAction;
+    actorHtml = [
+      field('Action type',  'AWS API Call'),
+      field('API called',   a.Api),
+      field('Service',      a.ServiceName),
+      field('Caller IP',    a.RemoteIpDetails?.IpAddressV4),
+      field('Country',      a.RemoteIpDetails?.Country?.CountryName),
+      field('ISP',          a.RemoteIpDetails?.Organization?.Isp),
+      field('Caller type',  a.CallerType),
+      field('User agent',   a.UserAgent, true),
+    ].join('');
+  } else if (action.NetworkConnectionAction) {
+    const n = action.NetworkConnectionAction;
+    actorHtml = [
+      field('Action type',  'Network connection'),
+      field('Direction',    n.ConnectionDirection),
+      field('Protocol',     n.Protocol),
+      field('Remote IP',    n.RemoteIpDetails?.IpAddressV4),
+      field('Remote port',  n.RemotePortDetails?.Port),
+      field('Local port',   n.LocalPortDetails?.Port),
+      field('Country',      n.RemoteIpDetails?.Country?.CountryName),
+      field('ISP',          n.RemoteIpDetails?.Organization?.Isp),
+    ].join('');
+  } else if (action.DnsRequestAction) {
+    const d = action.DnsRequestAction;
+    actorHtml = [
+      field('Action type',  'DNS request'),
+      field('Domain',       d.Domain, true),
+      field('Protocol',     d.Protocol),
+      field('Blocked',      d.Blocked ? 'Yes' : 'No'),
+    ].join('');
+  } else if (action.PortProbeAction) {
+    const probes = (action.PortProbeAction.PortProbeDetails || []).slice(0,4);
+    actorHtml = field('Action type', 'Port probe') +
+      probes.map((p,i) => field(`Probe ${i+1}`, `${p.RemoteIpDetails?.IpAddressV4||'?'} → port ${p.LocalPortDetails?.Port||'?'}`)).join('');
+  } else if (atype) {
+    actorHtml = field('Action type', atype);
+  }
+  document.getElementById('dp-actor').innerHTML = actorHtml;
+  document.getElementById('dp-actor-section').style.display = actorHtml ? '' : 'none';
+
+  // Resource
+  const r = f.Resource || {};
+  let resHtml = field('Resource type', r.ResourceType || '—');
+  if (r.InstanceDetails) {
+    const i = r.InstanceDetails;
+    resHtml += [
+      field('Instance ID',   i.InstanceId),
+      field('Instance type', i.InstanceType),
+      field('Image ID',      i.ImageId),
+      field('State',         i.InstanceState),
+      field('Private IP',    i.NetworkInterfaces?.[0]?.PrivateIpAddress),
+      field('Public IP',     i.NetworkInterfaces?.[0]?.PublicIp),
+      field('VPC',           i.NetworkInterfaces?.[0]?.VpcId),
+      field('Subnet',        i.NetworkInterfaces?.[0]?.SubnetId),
+      field('Tags',          i.Tags?.map(t=>`${t.Key}=${t.Value}`).join(', '), true),
+    ].join('');
+  }
+  if (r.AccessKeyDetails) {
+    const k = r.AccessKeyDetails;
+    resHtml += [
+      field('User name',    k.UserName),
+      field('User type',    k.UserType),
+      field('Access key',   k.AccessKeyId),
+      field('Principal ID', k.PrincipalId),
+    ].join('');
+  }
+  if (r.S3BucketDetails?.length) {
+    const b = r.S3BucketDetails[0];
+    resHtml += [
+      field('Bucket name', b.Name, true),
+      field('Bucket type', b.Type),
+      field('Owner',       b.Owner?.Id),
+    ].join('');
+  }
+  if (r.EksClusterDetails) {
+    const e = r.EksClusterDetails;
+    resHtml += [
+      field('Cluster name', e.Name, true),
+      field('Cluster ARN',  e.Arn, true),
+      field('Status',       e.Status),
+    ].join('');
+  }
+  document.getElementById('dp-resource').innerHTML = resHtml;
+
+  // Action details
+  const svc = f.Service || {};
+  let actionHtml = '';
+  if (svc.Evidence?.ThreatIntelligenceDetails?.length) {
+    const ti = svc.Evidence.ThreatIntelligenceDetails[0];
+    actionHtml += field('Threat list',  ti.ThreatListName) +
+                  field('Threat names', (ti.ThreatNames||[]).join(', '));
+  }
+  if (svc.AdditionalInfo?.Value) {
+    try {
+      const info = JSON.parse(svc.AdditionalInfo.Value);
+      Object.entries(info).slice(0,4).forEach(([k,v]) => {
+        actionHtml += field(k, typeof v === 'object' ? JSON.stringify(v) : v);
+      });
+    } catch(e) {}
+  }
+  document.getElementById('dp-action').innerHTML = actionHtml;
+  document.getElementById('dp-action-section').style.display = actionHtml ? '' : 'none';
+
+  // Raw JSON
+  document.getElementById('dp-raw').innerHTML = syntaxHighlight(JSON.stringify(f, null, 2));
+}
+
+function syntaxHighlight(json) {
+  return json.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, m => {
+    if (/^"/.test(m)) return /:$/.test(m) ? `<span class="json-key">${esc(m)}</span>` : `<span class="json-str">${esc(m)}</span>`;
+    if (/true|false/.test(m)) return `<span class="json-bool">${m}</span>`;
+    return `<span class="json-num">${m}</span>`;
+  });
+}
+
+// ── copy / console helpers ─────────────────────────────────────────────────
+function copyFindingId() { if (selectedFull) navigator.clipboard.writeText(selectedFull.Id || ''); }
+function copyRawJson()   { if (selectedFull) navigator.clipboard.writeText(JSON.stringify(selectedFull, null, 2)); }
+function openInConsole() {
+  if (!selectedFull) return;
+  const region = selectedFull.Region || 'us-east-1';
+  window.open(`https://${region}.console.aws.amazon.com/guardduty/home?region=${region}#/findings?macros=current&fId=${encodeURIComponent(selectedFull.Id||'')}`, '_blank');
+}
+
+// ── AI analysis (calls /analyse Lambda — key never in browser) ─────────────
+async function runAiAnalysis() {
+  const analyseUrl = getAnalyseUrl();
+  if (!analyseUrl) { openConfig(); return; }
+  if (!selectedFull) return;
+
+  const aiSection = document.getElementById('ai-section');
+  const aiContent = document.getElementById('ai-content');
+  const aiStatus  = document.getElementById('ai-status');
+  const aiDot     = document.getElementById('ai-dot');
+  const aiBtn     = document.getElementById('ai-btn');
+
+  aiSection.style.display = 'block';
+  aiContent.innerHTML = '';
+  aiStatus.textContent = 'Analysing finding…';
+  aiDot.classList.remove('done');
+  aiBtn.disabled = true;
+  aiSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+  try {
+    const resp = await fetch(analyseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': getApiKey() },
+      body: JSON.stringify({ finding: selectedFull }),
+    });
+
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error(err.error || `HTTP ${resp.status}`);
+    }
+
+    const data = await resp.json();
+    const text = data.analysis || '';
+
+    // Render with bold headings and paragraph breaks
+    aiContent.innerHTML = text
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .split('\n\n').map(p => p.trim() ? `<p>${p.replace(/\n/g,'<br>')}</p>` : '').join('');
+
+    aiStatus.textContent = 'Analysis complete';
+    aiDot.classList.add('done');
+
+  } catch(e) {
+    aiContent.innerHTML = `<span style="color:var(--crit-fg)">⚠ ${esc(e.message)}</span>`;
+    aiStatus.textContent = 'Analysis failed';
+    aiDot.classList.add('done');
+  } finally {
+    aiBtn.disabled = false;
+  }
+}
+
+// ── init ───────────────────────────────────────────────────────────────────
+if (getFindingsUrl()) {
+  loadFindings();
+} else {
+  document.getElementById('findings-body').innerHTML =
+    `<tr><td colspan="8" class="empty">Click ⚙ Configure to set your API URLs.</td></tr>`;
+  document.getElementById('accounts-label').textContent = 'Not configured';
+  openConfig();
+}
+</script>
+</body>
+</html>

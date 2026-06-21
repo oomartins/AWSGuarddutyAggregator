@@ -1,0 +1,492 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  GuardDuty Aggregator - Security Account Stack (Final)
+  ------------------------------------------------------
+  Everything lives in YOUR security account.
+  Pre-requisite: iam/audit-account-role.yaml deployed in the audit account.
+
+  What this creates:
+    S3             - findings storage (private, encrypted)
+    S3             - dashboard hosting (private, CloudFront only)
+    CloudFront     - HTTPS termination for the dashboard
+    Secrets Manager- stores Anthropic API key (never leaves AWS)
+    IAM Role       - Lambda execution role
+    Lambda x3      - aggregator / dashboard-api / analyse
+    API Gateway    - /findings (GET) and /analyse (POST)
+    EventBridge    - triggers aggregator on schedule
+
+Parameters:
+
+  AuditAccountId:
+    Type: String
+    Description: AWS Account ID of the audit account (GuardDuty delegated admin)
+    AllowedPattern: "^[0-9]{12}$"
+    ConstraintDescription: Must be a 12-digit AWS account ID
+
+  AggregatorRoleName:
+    Type: String
+    Default: GuardDutyAggregatorRole
+    Description: >
+      Name of the IAM role deployed in the audit account.
+      Must match exactly what was deployed in audit-account-role.yaml.
+
+  ScheduleExpression:
+    Type: String
+    Default: "rate(2 hours)"
+    Description: How often to run the aggregator Lambda
+
+  AnthropicSecretName:
+    Type: String
+    Default: "guardduty-dashboard/anthropic-api-key"
+    Description: >
+      Name of the Secrets Manager secret that holds the Anthropic API key.
+      Create the secret manually after deploying this stack (see README).
+      Store the key as a plaintext string value (not JSON).
+
+Resources:
+
+  # ════════════════════════════════════════════════════════
+  # S3 — findings storage
+  # ════════════════════════════════════════════════════════
+
+  FindingsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "guardduty-findings-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ArchiveOldFindings
+            Status: Enabled
+            Transitions:
+              - TransitionInDays: 90
+                StorageClass: STANDARD_IA
+            ExpirationInDays: 365
+
+  # ════════════════════════════════════════════════════════
+  # S3 + CloudFront — dashboard hosting (HTTPS only)
+  # ════════════════════════════════════════════════════════
+
+  DashboardBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "guardduty-dashboard-${AWS::AccountId}-${AWS::Region}"
+      # Fully private — no public access, no static website config
+      # CloudFront is the ONLY way to reach the dashboard
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  DashboardOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "guardduty-dashboard-oac-${AWS::AccountId}"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # Only CloudFront (via OAC) can read from this bucket
+  DashboardBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DashboardBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontOAC
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${DashboardBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${DashboardDistribution}"
+
+  DashboardDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: GuardDuty Aggregated Dashboard
+        DefaultRootObject: index.html
+        HttpVersion: http2
+        Origins:
+          - Id: DashboardS3Origin
+            DomainName: !GetAtt DashboardBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt DashboardOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: DashboardS3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad  # AWS managed: CachingDisabled
+          AllowedMethods: [GET, HEAD, OPTIONS]                   # new index.html is live immediately
+          CachedMethods:  [GET, HEAD]
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+        PriceClass: PriceClass_100   # US / EU / AP — cheapest tier
+
+  # ════════════════════════════════════════════════════════
+  # Secrets Manager — Anthropic API key
+  # ════════════════════════════════════════════════════════
+
+  AnthropicApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Ref AnthropicSecretName
+      Description: >
+        Anthropic API key used by the GuardDuty dashboard analyse Lambda.
+        After stack deployment, update this secret's value with your real key:
+          aws secretsmanager put-secret-value \
+            --secret-id guardduty-dashboard/anthropic-api-key \
+            --secret-string "sk-ant-..."
+      # Placeholder value — MUST be replaced before using AI analysis
+      SecretString: "REPLACE_ME_WITH_REAL_ANTHROPIC_KEY"
+
+  # ════════════════════════════════════════════════════════
+  # IAM — Lambda execution role
+  # ════════════════════════════════════════════════════════
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: GuardDutyAggregatorLambdaRole
+      Description: >
+        Single execution role for all three GuardDuty dashboard Lambdas.
+        Role name must match the trust policy in audit-account-role.yaml.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: GuardDutyDashboardPermissions
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+
+              - Sid: AssumeRoleInAuditAccount
+                Effect: Allow
+                Action: sts:AssumeRole
+                # Locked to the specific role in the specific audit account only
+                Resource: !Sub "arn:aws:iam::${AuditAccountId}:role/${AggregatorRoleName}"
+
+              - Sid: S3FindingsAccess
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt FindingsBucket.Arn
+                  - !Sub "${FindingsBucket.Arn}/*"
+
+              - Sid: SecretsManagerAnthropicKey
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                # Locked to the single secret — no wildcard
+                Resource: !Ref AnthropicApiKeySecret
+
+  # ════════════════════════════════════════════════════════
+  # Lambda — aggregator (runs on schedule, writes to S3)
+  # ════════════════════════════════════════════════════════
+
+  AggregatorLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: guardduty-aggregator
+      Description: >
+        Assumes role in audit account, fetches all GuardDuty findings
+        across all enabled regions (covers all 79 member accounts via
+        delegated admin), writes findings to S3.
+      Runtime: python3.12
+      Handler: aggregator.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 600        # 10 min — covers many regions
+      MemorySize: 256
+      Environment:
+        Variables:
+          FINDINGS_BUCKET:  !Ref FindingsBucket
+          AUDIT_ACCOUNT_ID: !Ref AuditAccountId
+          ROLE_NAME:        !Ref AggregatorRoleName
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+            return {"status": "placeholder - upload real code"}
+
+  # ════════════════════════════════════════════════════════
+  # Lambda — dashboard API (serves findings list from S3)
+  # ════════════════════════════════════════════════════════
+
+  ApiLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: guardduty-dashboard-api
+      Description: Reads findings from S3, returns filtered list to dashboard
+      Runtime: python3.12
+      Handler: api.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          FINDINGS_BUCKET: !Ref FindingsBucket
+          ALLOWED_ORIGIN:  !Sub "https://${DashboardDistribution.DomainName}"
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+            return {"statusCode": 200, "body": "placeholder - upload real code"}
+
+  # ════════════════════════════════════════════════════════
+  # Lambda — analyse (AI analysis via Anthropic, key from Secrets Manager)
+  # ════════════════════════════════════════════════════════
+
+  AnalyseLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: guardduty-analyse
+      Description: >
+        Receives a finding from the dashboard, retrieves the Anthropic API
+        key from Secrets Manager, calls Anthropic API, returns AI analysis.
+        The API key never leaves AWS.
+      Runtime: python3.12
+      Handler: analyse.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60         # Anthropic API can take up to ~30s for long analyses
+      MemorySize: 256
+      Environment:
+        Variables:
+          SECRET_NAME:     !Ref AnthropicSecretName
+          ALLOWED_ORIGIN:  !Sub "https://${DashboardDistribution.DomainName}"
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+            return {"statusCode": 200, "body": "placeholder - upload real code"}
+
+  # ════════════════════════════════════════════════════════
+  # API Gateway — /findings (GET) and /analyse (POST)
+  # ════════════════════════════════════════════════════════
+
+  DashboardApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: guardduty-dashboard-api
+      Description: GuardDuty aggregated findings API
+
+
+  # API key + usage plan — Issue 1 fix (auth) — $0 cost
+  # The dashboard sends this key as x-api-key header on every request.
+  # Blocks random internet scanners without adding WAF cost.
+  DashboardApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    DependsOn: ApiDeployment
+    Properties:
+      Name: guardduty-dashboard-key
+      Description: API key for the GuardDuty dashboard
+      Enabled: true
+      StageKeys:
+        - RestApiId: !Ref DashboardApi
+          StageName: prod
+
+  DashboardUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn: ApiDeployment
+    Properties:
+      UsagePlanName: guardduty-dashboard-plan
+      Description: Usage plan for GuardDuty dashboard API
+      ApiStages:
+        - ApiId: !Ref DashboardApi
+          Stage: prod
+      Throttle:
+        RateLimit: 10
+        BurstLimit: 20
+
+  DashboardUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref DashboardApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref DashboardUsagePlan
+
+  # /findings
+  FindingsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref DashboardApi
+      ParentId: !GetAtt DashboardApi.RootResourceId
+      PathPart: findings
+
+  FindingsGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref DashboardApi
+      ResourceId: !Ref FindingsResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ApiLambda.Arn}/invocations"
+
+  FindingsOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref DashboardApi
+      ResourceId: !Ref FindingsResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ApiLambda.Arn}/invocations"
+
+  # /analyse
+  AnalyseResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref DashboardApi
+      ParentId: !GetAtt DashboardApi.RootResourceId
+      PathPart: analyse
+
+  AnalysePostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref DashboardApi
+      ResourceId: !Ref AnalyseResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AnalyseLambda.Arn}/invocations"
+
+  AnalyseOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref DashboardApi
+      ResourceId: !Ref AnalyseResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AnalyseLambda.Arn}/invocations"
+
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - FindingsGetMethod
+      - FindingsOptionsMethod
+      - AnalysePostMethod
+      - AnalyseOptionsMethod
+    Properties:
+      RestApiId: !Ref DashboardApi
+      StageName: prod
+
+  ApiLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiLambda
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${DashboardApi}/*/*"
+
+  AnalyseLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AnalyseLambda
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${DashboardApi}/*/*"
+
+  # ════════════════════════════════════════════════════════
+  # EventBridge — aggregator schedule
+  # ════════════════════════════════════════════════════════
+
+  AggregatorSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: guardduty-aggregator-schedule
+      Description: Triggers the GuardDuty aggregator Lambda on a schedule
+      ScheduleExpression: !Ref ScheduleExpression
+      State: ENABLED
+      Targets:
+        - Id: AggregatorLambda
+          Arn: !GetAtt AggregatorLambda.Arn
+
+  AggregatorSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AggregatorLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AggregatorSchedule.Arn
+
+# ════════════════════════════════════════════════════════
+# Outputs
+# ════════════════════════════════════════════════════════
+
+Outputs:
+
+
+  DashboardApiKeyId:
+    Description: >
+      API Gateway key ID. Retrieve the actual key value with:
+      aws apigateway get-api-key --api-key <this-id> --include-value --query 'value' --output text
+      Then paste it into the dashboard Configure dialog.
+    Value: !Ref DashboardApiKey
+
+  FindingsBucketName:
+    Description: S3 bucket where findings are stored (you can browse this in the console)
+    Value: !Ref FindingsBucket
+
+  DashboardBucketName:
+    Description: Upload dashboard/index.html to this bucket
+    Value: !Ref DashboardBucket
+
+  DashboardUrl:
+    Description: >
+      HTTPS dashboard URL. CloudFront takes 5-10 min to deploy after stack creation.
+    Value: !Sub "https://${DashboardDistribution.DomainName}"
+
+  FindingsApiEndpoint:
+    Description: Paste this into the dashboard Configure dialog (Findings API URL)
+    Value: !Sub "https://${DashboardApi}.execute-api.${AWS::Region}.amazonaws.com/prod/findings"
+
+  AnalyseApiEndpoint:
+    Description: Paste this into the dashboard Configure dialog (Analyse API URL)
+    Value: !Sub "https://${DashboardApi}.execute-api.${AWS::Region}.amazonaws.com/prod/analyse"
+
+  AnthropicSecretArn:
+    Description: >
+      ARN of the Secrets Manager secret. After stack deployment run:
+      aws secretsmanager put-secret-value --secret-id guardduty-dashboard/anthropic-api-key --secret-string "sk-ant-..."
+    Value: !Ref AnthropicApiKeySecret
+
+  LambdaRoleArn:
+    Description: Share with audit account admin to confirm trust policy matches
+    Value: !GetAtt LambdaExecutionRole.Arn
